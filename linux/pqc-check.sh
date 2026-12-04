@@ -43,7 +43,16 @@ NGINX_HYBRID="X25519MLKEM768/X25519:prime256v1"      # tier 1: hybrid; tier 2: c
 # cnsa: ML-KEM-1024 + P-384 hybrid first (CNSA 2.0 level), X25519MLKEM768 kept in the
 # same tier for browsers, classical fallback led by P-384
 NGINX_CNSA="SecP384r1MLKEM1024:X25519MLKEM768/secp384r1:X25519:prime256v1"
-P256_CA_DEADLINE="2027-03-15"                         # Chrome stops trusting chains with a P-256 CA key
+P256_CA_DEADLINE="2027-03-15"   # Chrome 164+ blocks Chrome Root Store chains with any P-256 CA key (root included)
+# one line per certificate of `openssl storeutl -noout -text -certs`:
+# index|curve|subject key id|authority key id|subject
+CA_AWK='/^[0-9]+: Certificate/{n=$1+0; next}
+/^ *Subject: /{v=$0; sub(/^ *Subject: */,"",v); s[n]=v}
+/NIST CURVE:/{c[n]=$3}
+want!=""{v=$0; gsub(/^ *(keyid:)?|[ \t]+$/,"",v); if(want=="s") k[n]=v; else a[n]=v; want=""}
+/X509v3 Subject Key Identifier:/{want="s"}
+/X509v3 Authority Key Identifier:/{want="a"}
+END{for(i=0;i<=n;i++) printf "%d|%s|%s|%s|%s\n",i,c[i],k[i],a[i],s[i]}'
 
 N_OK=0; N_WARN=0; N_FAIL=0; N_FIX=0
 RUN_DIR=""
@@ -216,19 +225,48 @@ tls_extras() {
   out=$(tls_handshake "$host" "$port" "SecP384r1MLKEM1024" "$sni")
   if [[ -n $out ]]; then [[ $POLICY == cnsa ]] && ok "  SecP384r1MLKEM1024 (ML-KEM-1024 + P-384, CNSA 2.0 level) accepted"
   elif [[ $POLICY == cnsa ]]; then pwarn "  SecP384r1MLKEM1024 (ML-KEM-1024 + P-384) not accepted"; hint "group list: $NGINX_CNSA"; fi
-  # CA keys of the chain as served (leaf excluded)
-  local pem tmp; tmp=$(mktemp) || return
-  timeout "$TIMEOUT" "$OPENSSL_BIN" s_client -showcerts "${args[@]}" </dev/null 2>/dev/null | sed -n '/-BEGIN CERTIFICATE-/,/-END CERTIFICATE-/p' >"$tmp"
-  pem=$("$OPENSSL_BIN" storeutl -noout -text -certs "$tmp" 2>/dev/null | grep -E '^[0-9]+: Certificate|^ *Subject:|NIST CURVE:|Public-Key:' )
+  # CA keys: the CAs the server sends (leaf excluded), plus the root the chain ends
+  # at in the local trust store, which servers usually don't send
+  local full tmp certs vrc i curve ski aki subj tski taki root ca p256=()
+  full=$(timeout "$TIMEOUT" "$OPENSSL_BIN" s_client -showcerts "${args[@]}" </dev/null 2>/dev/null)
+  tmp=$(mktemp) || return
+  sed -n '/-BEGIN CERTIFICATE-/,/-END CERTIFICATE-/p' <<<"$full" >"$tmp"
+  certs=$("$OPENSSL_BIN" storeutl -noout -text -certs "$tmp" 2>/dev/null | awk "$CA_AWK" | awk -F'|' '$5!=""')
   rm -f "$tmp"
-  local ca
-  while IFS= read -r ca; do
-    [[ -z $ca ]] && continue
-    pfail "  chain has a P-256 CA key ($ca): Chrome distrusts such chains from $P256_CA_DEADLINE"
-    hint "get a chain whose CAs use P-384 or RSA (e.g. Let's Encrypt YE/YR intermediates)"
-  done < <(awk '/^[0-9]+: Certificate/{n=$1+0} /Subject:/{sub(/^ *Subject: */,""); s[n]=$0} /NIST CURVE:/{c[n]=$3} END{for(i=1;i<=n;i++) if(c[i]=="P-256") print s[i]}' <<<"$pem")
+  [[ -z $certs ]] && return 0
+  vrc=$(sed -n 's/^ *Verify return code: \([0-9]*\).*/\1/p' <<<"$full" | tail -n1)
+  while IFS='|' read -r i curve ski aki subj; do
+    [[ $i -ge 1 && $curve == P-256 ]] && p256+=("$subj")
+    tski=$ski; taki=$aki
+  done <<<"$certs"
+  if [[ -n $taki && $taki != "$tski" ]]; then           # top certificate is not a root
+    load_roots
+    root=$(awk -F'|' -v k="$taki" '$3==k {print $5; exit}' <<<"$ROOTS_P256")
+    [[ -n $root ]] && p256+=("$root, root from the local trust store")
+  fi
+  for ca in ${p256[@]+"${p256[@]}"}; do
+    if [[ $vrc == 0 ]]; then
+      pfail "  chain has a P-256 CA key ($ca): Chrome 164+ blocks it from $P256_CA_DEADLINE"
+    else
+      pwarn "  chain has a P-256 CA key ($ca), not trusted by this host: a private CA is not concerned; a public one is blocked by Chrome 164+ from $P256_CA_DEADLINE"
+    fi
+    hint "use a chain whose CA keys, root included, are P-384 or RSA-3072+ (e.g. Let's Encrypt YE1 > Root YE > ISRG Root X2)"
+  done
 }
 
+# Public P-256 roots of the local trust store (Mozilla/Debian bundle ~ Chrome Root Store),
+# loaded once: "index|curve|SKI|AKI|subject" lines
+ROOTS_P256=""; ROOTS_LOADED=0
+load_roots() {
+  [[ $ROOTS_LOADED -eq 1 ]] && return 0
+  ROOTS_LOADED=1
+  local d f; d=$("$OPENSSL_BIN" version -d 2>/dev/null | sed -n 's/^OPENSSLDIR: "\(.*\)"/\1/p')
+  for f in "${SSL_CERT_FILE:-}" "$d/cert.pem" /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+    [[ -n $f && -s $f ]] || continue
+    ROOTS_P256=$("$OPENSSL_BIN" storeutl -noout -text -certs "$f" 2>/dev/null | awk "$CA_AWK" | awk -F'|' '$2=="P-256" && $3!=""')
+    return 0
+  done
+}
 # probe_ssh HOST PORT LABEL
 probe_ssh() {
   local host=$1 port=$2 label=${3:-ssh://$1:$2} out kex srv classic
@@ -290,8 +328,9 @@ check_openssl() {
   else
     fail "$v: no ML-KEM TLS group available (provider disabled?)"
   fi
-  if ! ver_ge "$OPENSSL_VER" 3.5.6; then
-    warn "OpenSSL $OPENSSL_VER: 3.5.6+ (or 3.6.2+) recommended for ML-KEM deployments"
+  if ! ver_ge "$OPENSSL_VER" 3.5.6 || { ver_ge "$OPENSSL_VER" 3.6.0 && ! ver_ge "$OPENSSL_VER" 3.6.2; }; then
+    warn "OpenSSL $OPENSSL_VER: CVE-2026-2673, a group list that uses DEFAULT loses its hybrid tier"
+    hint "upgrade to 3.5.6+ / 3.6.2+, or list the groups explicitly (the live probes show the effect)"
   fi
   # system-wide overrides that would drop the hybrid group for every app
   local dir cnf lines

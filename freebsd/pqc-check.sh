@@ -37,7 +37,16 @@ PQ_TLS_RE='MLKEM'
 PQ_SSH_RE='^(mlkem|sntrup)'
 NGINX_HYBRID="X25519MLKEM768/X25519:prime256v1"
 NGINX_CNSA="SecP384r1MLKEM1024:X25519MLKEM768/secp384r1:X25519:prime256v1"
-P256_CA_DEADLINE="2027-03-15"
+P256_CA_DEADLINE="2027-03-15"   # Chrome 164+ blocks Chrome Root Store chains with any P-256 CA key (root included)
+# one line per certificate of `openssl storeutl -noout -text -certs`:
+# index|curve|subject key id|authority key id|subject
+CA_AWK='/^[0-9]+: Certificate/{n=$1+0; next}
+/^ *Subject: /{v=$0; sub(/^ *Subject: */,"",v); s[n]=v}
+/NIST CURVE:/{c[n]=$3}
+want!=""{v=$0; gsub(/^ *(keyid:)?|[ \t]+$/,"",v); if(want=="s") k[n]=v; else a[n]=v; want=""}
+/X509v3 Subject Key Identifier:/{want="s"}
+/X509v3 Authority Key Identifier:/{want="a"}
+END{for(i=0;i<=n;i++) printf "%d|%s|%s|%s|%s\n",i,c[i],k[i],a[i],s[i]}'
 
 N_OK=0; N_WARN=0; N_FAIL=0; N_FIX=0
 RUN_DIR=""
@@ -211,17 +220,44 @@ tls_extras() {
   r=$(tls_handshake "$eh" "$ep" "SecP384r1MLKEM1024" "$es")
   if [ -n "$r" ]; then [ "$POLICY" = cnsa ] && ok "  SecP384r1MLKEM1024 (ML-KEM-1024 + P-384, CNSA 2.0 level) accepted"
   elif [ "$POLICY" = cnsa ]; then pwarn "  SecP384r1MLKEM1024 (ML-KEM-1024 + P-384) not accepted"; hint "group list: $NGINX_CNSA"; fi
+  # CA keys: the CAs the server sends (leaf excluded), plus the root the chain ends
+  # at in the local trust store, which servers usually don't send
   set -- -showcerts -connect "$eh:$ep"
   [ -n "$es" ] && set -- "$@" -servername "$es"
   [ -n "$st" ] && set -- "$@" -starttls "$st"
-  timeout "$TIMEOUT" "$OPENSSL_BIN" s_client "$@" </dev/null 2>/dev/null | sed -n '/-BEGIN CERTIFICATE-/,/-END CERTIFICATE-/p' >"$TMPD/chain"
-  "$OPENSSL_BIN" storeutl -noout -text -certs "$TMPD/chain" 2>/dev/null |
-    awk '/^[0-9]+: Certificate/{n=$1+0} /Subject:/{sub(/^ *Subject: */,""); s[n]=$0} /NIST CURVE:/{c[n]=$3} END{for(i=1;i<=n;i++) if(c[i]=="P-256") print s[i]}' >"$TMPD/p256"
+  timeout "$TIMEOUT" "$OPENSSL_BIN" s_client "$@" </dev/null >"$TMPD/sc" 2>/dev/null
+  sed -n '/-BEGIN CERTIFICATE-/,/-END CERTIFICATE-/p' "$TMPD/sc" >"$TMPD/chain"
+  "$OPENSSL_BIN" storeutl -noout -text -certs "$TMPD/chain" 2>/dev/null | awk "$CA_AWK" | awk -F'|' '$5!=""' >"$TMPD/certs"
+  [ -s "$TMPD/certs" ] || return 0
+  vrc=$(sed -n 's/^ *Verify return code: \([0-9]*\).*/\1/p' "$TMPD/sc" | tail -n1)
+  awk -F'|' '$1>=1 && $2=="P-256" {print $5}' "$TMPD/certs" >"$TMPD/p256"
+  tski=$(tail -n1 "$TMPD/certs" | cut -d'|' -f3); taki=$(tail -n1 "$TMPD/certs" | cut -d'|' -f4)
+  if [ -n "$taki" ] && [ "$taki" != "$tski" ]; then      # top certificate is not a root
+    load_roots
+    awk -F'|' -v k="$taki" '$3==k {print $5 ", root from the local trust store"; exit}' "$TMPD/roots" >>"$TMPD/p256"
+  fi
   while IFS= read -r ca; do
     [ -z "$ca" ] && continue
-    pfail "  chain has a P-256 CA key ($ca): Chrome distrusts such chains from $P256_CA_DEADLINE"
-    hint "get a chain whose CAs use P-384 or RSA (e.g. Let's Encrypt YE/YR intermediates)"
+    if [ "$vrc" = 0 ]; then
+      pfail "  chain has a P-256 CA key ($ca): Chrome 164+ blocks it from $P256_CA_DEADLINE"
+    else
+      pwarn "  chain has a P-256 CA key ($ca), not trusted by this host: a private CA is not concerned; a public one is blocked by Chrome 164+ from $P256_CA_DEADLINE"
+    fi
+    hint "use a chain whose CA keys, root included, are P-384 or RSA-3072+ (e.g. Let's Encrypt YE1 > Root YE > ISRG Root X2)"
   done <"$TMPD/p256"
+}
+
+# Public P-256 roots of the local trust store (Mozilla bundle ~ Chrome Root Store),
+# loaded once into $TMPD/roots: "index|curve|SKI|AKI|subject" lines
+load_roots() {
+  [ -f "$TMPD/roots" ] && return 0
+  : >"$TMPD/roots"
+  lr_d=$("$OPENSSL_BIN" version -d 2>/dev/null | sed -n 's/^OPENSSLDIR: "\(.*\)"/\1/p')
+  for lr_f in "${SSL_CERT_FILE:-}" "$lr_d/cert.pem" /etc/ssl/cert.pem /usr/local/share/certs/ca-root-nss.crt /usr/local/etc/ssl/cert.pem; do
+    [ -n "$lr_f" ] && [ -s "$lr_f" ] || continue
+    "$OPENSSL_BIN" storeutl -noout -text -certs "$lr_f" 2>/dev/null | awk "$CA_AWK" | awk -F'|' '$2=="P-256" && $3!=""' >"$TMPD/roots"
+    return 0
+  done
 }
 
 probe_ssh() {
@@ -276,7 +312,10 @@ check_openssl() {
   fi
   if [ "$OPENSSL_PQ" -eq 1 ]; then ok "$v ($OPENSSL_BIN), TLS groups: $(tr ':' '\n' <"$TMPD/groups" | grep "$PQ_TLS_RE" | paste -sd' ' -)"
   else fail "$v: no ML-KEM TLS group available"; fi
-  ver_ge "$OPENSSL_VER" 3.5.6 || warn "OpenSSL $OPENSSL_VER: 3.5.6+ (or 3.6.2+) recommended for ML-KEM deployments"
+  if ! ver_ge "$OPENSSL_VER" 3.5.6 || { ver_ge "$OPENSSL_VER" 3.6.0 && ! ver_ge "$OPENSSL_VER" 3.6.2; }; then
+    warn "OpenSSL $OPENSSL_VER: CVE-2026-2673, a group list that uses DEFAULT loses its hybrid tier"
+    hint "upgrade to 3.5.6+ / 3.6.2+, or list the groups explicitly (the live probes show the effect)"
+  fi
   for cnf in /etc/ssl/openssl.cnf /usr/local/openssl/openssl.cnf; do
     [ -r "$cnf" ] || continue
     lines=$(grep -iE '^[[:space:]]*(Groups|Curves)[[:space:]]*=' "$cnf")

@@ -16,13 +16,13 @@ The audit is read-only. It doesn't stop at the config files: **every listening T
 
 In early December 2026 three things landed in the same week:
 
-- NSA, ONCD and CISA asked for an **immediate push to post-quantum cryptography**, after AI labs disclosed theoretical quantum attacks on lattice problems. Their joint statement says this is *not* an immediate, widespread threat. The urgency comes from **"harvest now, decrypt later"**: traffic recorded today with an RSA/ECC key exchange can be decrypted once a large quantum computer exists.
-- Google announced that **Chrome stops trusting certificate chains with a P-256 CA key on 2027-03-15**. The CA keys in the chain are what counts; a P-256 leaf key is still fine.
+- NSA, ONCD and CISA asked for an **immediate push to post-quantum cryptography**, after an AI lab published theoretical quantum algorithms against lattice problems, the maths under ML-KEM and ML-DSA ("on paper" for now). Their joint statement says this is *not* an immediate, widespread threat. The urgency comes from **"harvest now, decrypt later"**: traffic recorded today with an RSA/ECC key exchange can be decrypted once a large quantum computer exists.
+- Google announced that **Chrome 164+ blocks certificate chains with a P-256 CA key from 2027-03-15**: roots, intermediates and cross-certificates of chains to the Chrome Root Store, whatever their issue date. A P-256 leaf key is still fine, and private PKIs are not concerned.
 - Practical guides followed. This repo turns two of them into checks: [OVHcloud's RSA/ECC switch guide](https://blog.ovhcloud.com/fr/posts/rsa-ecc-switch-paic-encryption/) (per-service settings) and [IT-Connect's summary of the NSA advisory](https://www.it-connect.fr/nsa-post-quantique-ia-decouvertes-chiffrement/) (inventory, remove legacy, CNSA levels).
 
 The common line, and what these scripts implement:
 
-1. **Key exchange: migrate now**, in **hybrid** mode: ML-KEM (FIPS 203) combined with X25519 or P-384. A hybrid stays secure as long as either half holds, so it never makes things worse.
+1. **Key exchange: migrate now**, in **hybrid** mode: ML-KEM (FIPS 203) combined with X25519 or P-384. A hybrid stays secure as long as either half holds, so it never makes things worse, even if the lattice results above ever weaken ML-KEM.
 2. **Signatures and certificates: inventory now, switch later.** Forging a signature needs a quantum computer at the time of the attack; recording traffic gives an attacker nothing. Public CAs don't issue ML-DSA certificates yet, so the scripts only report key types and the Chrome P-256 CA deadline.
 3. **Remove what is obsolete anyway**: TLS 1.0/1.1, native RDP encryption, key exchanges without any PQ option.
 
@@ -30,12 +30,12 @@ The common line, and what these scripts implement:
 
 | Area | Linux | FreeBSD | Windows | Fix |
 |---|---|---|---|---|
-| Crypto library | OpenSSL >= 3.5 with ML-KEM groups (3.5.6+ advised), system-wide `Groups =` overrides, RHEL crypto-policies | base vs ports OpenSSL, newest wins | build 26100+ | upgrade (reported) |
+| Crypto library | OpenSSL >= 3.5 with ML-KEM groups (3.5.6+ / 3.6.2+ advised: CVE-2026-2673 drops the hybrid tier of group lists that use `DEFAULT`), system-wide `Groups =` overrides, RHEL crypto-policies | base vs ports OpenSSL, newest wins | build 26100+ | upgrade (reported) |
 | SSH server | `sshd -T`: `mlkem768x25519-sha256` offered; `strict`: PQ only | same | Win32-OpenSSH `sshd` if running | `--apply` |
 | SSH client | `ssh -G`: PQ offered first | same | `ssh.exe` versions in PATH | Linux `--apply` |
 | TLS groups | nginx `ssl_ecdh_curve` / `ssl_conf_command`, Apache, HAProxy, Postfix, Exim, Dovecot, OpenVPN, PostgreSQL | nginx, HAProxy, Postfix, OpenVPN | Schannel ECC curve order (GPO aware) | nginx / Schannel |
 | VPN | strongSwan `ke1_mlkem`, WireGuard PSK per peer | same | - | reported |
-| Live TLS (every listening port) | PQ accepted? **enforced** for a client that prefers X25519? TLS 1.0/1.1? `SecP384r1MLKEM1024`? P-256 CA keys in the chain? | same | prints the `--probe` command to run from Linux | - |
+| Live TLS (every listening port) | PQ accepted? **enforced** for a client that prefers X25519? TLS 1.0/1.1? `SecP384r1MLKEM1024`? P-256 CA keys in the chain, root included (looked up in the local trust store)? | same | prints the `--probe` command to run from Linux | - |
 | Live SSH | negotiated kex; `strict`: is a classical-only client refused? | same | - | - |
 | Certificates | key type/size of the configured certs | same | LocalMachine\My, P-256 CA keys in chains | inventory only |
 | RDP | - | - | Security layer (native RDP = RSA key exchange), NLA | reported |
