@@ -1,6 +1,6 @@
 # PQC Readiness
 
-> **Experimental, work in progress.** Tested on one small mixed fleet (Debian 12/13, Ubuntu 24.04, Raspbian 13, FreeBSD 15.1, OPNsense, Windows Server 2025). Run the audit first, read what it says, then decide.
+> **In development and testing.** Published early on purpose: the scripts are still changing and are being validated on one small mixed fleet (Debian 12/13, Ubuntu 24.04, Raspbian 13, FreeBSD 15.1, OPNsense, Windows Server 2025). Options, checks and output may change without notice. Run the audit first, read what it says, then decide; use `--apply` only after testing on a non-critical host.
 
 One script per OS, in the OS's own language, that checks whether a machine's **key exchanges are post-quantum** and fixes what can be fixed safely:
 
