@@ -91,7 +91,7 @@ detect_openssl() {
 }
 
 detect_appliance() {
-  if [ -d /usr/local/opnsense ]; then APPLIANCE="OPNsense $(cat /usr/local/opnsense/version/core 2>/dev/null | sed -n 's/.*"product_version": *"\([^"]*\)".*/\1/p')"
+  if [ -d "${PQC_ROOT:-}/usr/local/opnsense" ]; then APPLIANCE="OPNsense $(cat "${PQC_ROOT:-}/usr/local/opnsense/version/core" 2>/dev/null | sed -n 's/.*"product_version": *"\([^"]*\)".*/\1/p')"
   elif [ -f /etc/platform ] && grep -qi pfsense /etc/platform; then APPLIANCE="pfSense"; fi
 }
 
@@ -462,6 +462,104 @@ check_other_services() {
   [ "$any" -eq 0 ] && info "none of Postfix, HAProxy, OpenVPN, strongSwan, WireGuard found"
 }
 
+# ------------------------------------------------------------- OPNsense ---
+# OPNsense generates sshd_config, lighttpd, swanctl, OpenVPN and WireGuard
+# configs from /conf/config.xml: read both, report, and point to the GUI page.
+# PQC_ROOT (env) prefixes every path, to audit a copied tree offline.
+xml_value() {   # xml_value SECTION TAG: first <TAG> inside the first <SECTION> block of config.xml
+  sed -n "/<$1>/,/<\/$1>/s/.*<$2>\(.*\)<\/$2>.*/\1/p" "$R/conf/config.xml" 2>/dev/null | head -n1
+}
+
+check_opnsense() {
+  R=${PQC_ROOT:-}
+  section "OPNsense (generated configs)"
+  [ -r "$R/conf/config.xml" ] || { info "$R/conf/config.xml not readable (run as root)"; return; }
+
+  # SSH: custom kex list, PQ host keys, OpenSSH 10.6 WarnWeakCrypto
+  kexcfg=$(xml_value ssh kex)
+  if [ -z "$kexcfg" ]; then ok "SSH key exchange: GUI default (OpenSSH list, ML-KEM hybrid first)"
+  elif matches "$kexcfg" 'mlkem'; then ok "SSH key exchange (GUI list): $kexcfg"
+  elif matches "$kexcfg" 'sntrup'; then warn "SSH key exchange (GUI list) has sntrup761 but no ML-KEM: $kexcfg"
+  else fail "SSH key exchange (GUI list) has no PQ algorithm: $kexcfg"; fi
+  if [ -n "$kexcfg" ] && ! matches "$kexcfg" 'mlkem'; then
+    hint "System > Settings > Administration > Secure Shell > Key exchange algorithms: add mlkem768x25519-sha256 (or clear the list)"
+  fi
+  if [ -f "$R/conf/sshd/ssh_host_mldsa44_ed25519_key.pub" ]; then
+    if grep -q '^ssh-mldsa44-ed25519@openssh.com' "$R/conf/sshd/ssh_host_mldsa44_ed25519_key.pub"; then
+      warn "experimental ML-DSA host key (@openssh.com, pre-10.6 format): OpenSSH 10.6 cannot load it"
+      hint "rm /conf/sshd/ssh_host_mldsa44_ed25519_key* and restart sshd from the GUI to regenerate it"
+    else
+      ok "hybrid post-quantum SSH host key present (ssh-mldsa44-ed25519)"
+      hint "clients with OpenSSH 10.6+ can pin it: HostKeyAlgorithms ssh-mldsa44-ed25519 (update known_hosts once)"
+    fi
+  else
+    info "no ML-DSA host key in /conf/sshd (OPNsense adds it with OpenSSH 10.6+)"
+  fi
+  hk=$(xml_value ssh keys)
+  [ -n "$hk" ] && info "SSH host key algorithms restricted in the GUI: $hk"
+
+  # Web GUI (lighttpd): group selection and minimum protocol
+  lc=""
+  for f in "$R/usr/local/etc/lighttpd_webgui/lighttpd.conf" "$R/var/etc/lighty-webConfigurator.conf"; do
+    [ -r "$f" ] && { lc=$f; break; }
+  done
+  if [ -z "$lc" ]; then info "web GUI lighttpd config not found"
+  elif ! grep -q 'ssl.engine *= *"enable"' "$lc"; then warn "web GUI without TLS ($lc)"
+  else
+    if grep -Eq '"Groups"|"Curves"' "$lc"; then
+      g=$(sed -En 's/.*"(Groups|Curves)" *=> *"([^"]*)".*/\2/p' "$lc" | head -n1)
+      if matches "$g" "$PQ_TLS_RE"; then ok "web GUI TLS groups: $g"; else fail "web GUI TLS groups without ML-KEM: $g"; fi
+    else
+      ok "web GUI TLS groups: OpenSSL defaults (X25519MLKEM768 offered)"
+    fi
+    if grep -q -- '-ServerPreference' "$lc"; then
+      warn "web GUI: Options -ServerPreference, the client picks the group: hybrid accepted, not enforced"
+      hint "browsers send X25519MLKEM768 first, so they get it anyway; OPNsense has no GUI field for this (core default)"
+    fi
+    minp=$(sed -n 's/.*"MinProtocol" *=> *"\([^"]*\)".*/\1/p' "$lc" | head -n1)
+    case $minp in
+      TLSv1.3) ok "web GUI: MinProtocol TLSv1.3 (hybrid for every client that supports it)" ;;
+      TLSv1.2) ok "web GUI: MinProtocol TLSv1.2" ;;
+      TLSv1|TLSv1.1) warn "web GUI: MinProtocol $minp (custom cipher list with TLS 1.2 suites lowers it)"
+                     hint "System > Settings > Administration > SSL Ciphers: keep TLS 1.3 suites only, or clear the list" ;;
+    esac
+  fi
+
+  # IPsec (swanctl generated from VPN > IPsec)
+  sc="$R/usr/local/etc/swanctl/swanctl.conf"
+  if [ -s "$sc" ] && grep -q 'proposals' "$sc"; then
+    # IKE (proposals) and ESP (esp_proposals) key exchanges, wherever they sit on the line
+    grep -oE '(esp_)?proposals[[:space:]]*=[[:space:]]*[^[:space:]}]+' "$sc" >"$TMPD/props"
+    n=$(grep -c . "$TMPD/props"); pqn=$(grep -c mlkem "$TMPD/props")
+    if [ "$pqn" -eq "$n" ]; then ok "IPsec: $n IKE/ESP proposal(s), all with ML-KEM"
+    else warn "IPsec: $((n-pqn)) of $n IKE/ESP proposal(s) without ML-KEM: $(grep -v mlkem "$TMPD/props" | sed 's/[[:space:]]//g' | paste -sd' ' -)"
+         hint "VPN > IPsec > Connections: add ML-KEM 768 as additional key exchange (ke1), e.g. aes256gcm16-prfsha384-x25519-ke1_mlkem768 (strongSwan 6.0+)"; fi
+  else info "IPsec: no connection configured"; fi
+
+  # OpenVPN instances
+  ovpn=$(ls "$R"/var/etc/openvpn/*.conf 2>/dev/null)
+  if [ -n "$ovpn" ]; then
+    for f in $ovpn; do
+      g=$(sed -En 's/^[[:space:]]*(tls-groups|ecdh-curve)[[:space:]]+//p' "$f" | head -n1)
+      if [ -z "$g" ]; then ok "OpenVPN $(basename "$f"): library default groups (hybrid with OpenVPN 2.7 + OpenSSL 3.5)"
+      elif matches "$g" "$PQ_TLS_RE"; then ok "OpenVPN $(basename "$f"): $g"
+      else warn "OpenVPN $(basename "$f"): groups $g, no ML-KEM"; fi
+    done
+    have openvpn && info "$(openvpn --version 2>/dev/null | head -n1 | cut -c1-90)"
+  else info "OpenVPN: no instance"; fi
+
+  # WireGuard: PresharedKey on every peer (read from the generated configs)
+  wgf=$(ls "$R"/usr/local/etc/wireguard/*.conf 2>/dev/null)
+  if [ -n "$wgf" ]; then
+    for f in $wgf; do
+      peers=$(grep -c '^\[Peer\]' "$f"); psk=$(grep -c '^[[:space:]]*PresharedKey' "$f")
+      if [ "$peers" -gt "$psk" ]; then fail "WireGuard $(basename "$f"): $((peers-psk)) of $peers peer(s) without PresharedKey (X25519 only)"
+           hint "VPN > WireGuard > Peers: set a pre-shared key on each peer (and on the other side)"
+      else ok "WireGuard $(basename "$f"): $peers peer(s), all with PresharedKey"; fi
+    done
+  else info "WireGuard: no instance"; fi
+}
+
 check_certs() {
   section "Certificates (signatures: inventory only)"
   is_root || { info "needs root"; return; }
@@ -580,6 +678,7 @@ if [ "$LOCAL" -eq 1 ]; then
   check_ssh_client
   check_nginx
   check_other_services
+  case $APPLIANCE in OPNsense*) check_opnsense ;; esac
   check_certs
   check_live
 fi
