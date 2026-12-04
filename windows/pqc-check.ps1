@@ -276,7 +276,7 @@ function Invoke-Apply {
 
 function Invoke-Rollback {
     if (-not (Test-Admin)) { throw '-Rollback needs an elevated prompt' }
-    $dir = if ($RunId) { Join-Path $StateRoot $RunId } else { Get-ChildItem $StateRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1 -ExpandProperty FullName }
+    $dir = if ($RunId) { Join-Path $StateRoot $RunId } else { Get-ChildItem $StateRoot -Directory -ErrorAction SilentlyContinue | Where-Object { -not (Test-Path (Join-Path $_.FullName 'rolled-back')) } | Sort-Object Name | Select-Object -Last 1 -ExpandProperty FullName }
     if (-not $dir -or -not (Test-Path (Join-Path $dir 'state.json'))) { throw "no saved state in $StateRoot" }
     if (Test-Path (Join-Path $dir 'rolled-back')) { throw "$dir was already rolled back" }
     $st = Get-Content (Join-Path $dir 'state.json') -Raw | ConvertFrom-Json

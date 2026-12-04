@@ -524,7 +524,10 @@ check_remote() {
 do_rollback() {
   is_root || die "--rollback needs root"
   if [ -n "$ROLLBACK_ID" ]; then dir="$STATE_DIR/$ROLLBACK_ID"
-  else dir=$(ls -1d "$STATE_DIR"/*/ 2>/dev/null | sort | tail -n1); dir=${dir%/}; fi
+  else   # newest run not rolled back yet
+    dir=""
+    for d in "$STATE_DIR"/*/; do [ -f "$d/manifest" ] && [ ! -e "$d/rolled-back" ] && dir=${d%/}; done
+  fi
   [ -n "$dir" ] && [ -f "$dir/manifest" ] || die "no run to roll back in $STATE_DIR"
   [ -e "$dir/rolled-back" ] && die "$dir was already rolled back"
   restore_files "$dir"
