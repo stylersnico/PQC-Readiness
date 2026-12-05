@@ -484,7 +484,7 @@ check_other_services() {
   if have openvpn; then any=1
     v=$(grep -rhE '^[[:space:]]*(tls-groups|ecdh-curve)' /usr/local/etc/openvpn /var/etc/openvpn 2>/dev/null | head -n3)
     if [ -n "$v" ] && ! matches "$v" "$PQ_TLS_RE"; then warn "OpenVPN: $(echo $v)"; hint "tls-groups X25519MLKEM768:X25519 (OpenVPN 2.7+, OpenSSL 3.5+)"; fi
-    [ -n "$APPLIANCE" ] && [ -d /var/etc/openvpn ] && info "OpenVPN instances: $(ls /var/etc/openvpn 2>/dev/null | wc -l | tr -d ' ') config file(s) in /var/etc/openvpn"
+    [ -n "$APPLIANCE" ] && [ -d /var/etc/openvpn ] && info "OpenVPN instances: $(ls /var/etc/openvpn/*.conf 2>/dev/null | wc -l | tr -d ' ') config file(s) in /var/etc/openvpn"
   fi
   # on OPNsense, IPsec and WireGuard are checked per connection/peer in check_opnsense
   case $APPLIANCE in OPNsense*) skipvpn=1 ;; *) skipvpn=0 ;; esac
