@@ -110,6 +110,12 @@ A WireGuard PSK must be identical on both ends, so adding one cuts the tunnel un
 
 OPNsense 26.7 with OpenSSH 10.6 adds an ML-DSA host key and regenerated the older ones on some updates (see [opnsense/core#11014](https://github.com/opnsense/core/issues/11014)). Expect a "host key changed" warning once, and check the new fingerprints on the console before trusting them.
 
+Tested on OPNsense 26.7.10 (OpenSSL 3.5.10, OpenSSH 10.6p2). Notes from fixing the findings there:
+
+- **WireGuard PSK**: the same key must be on both ends, so update the client config right after saving the peer, or the tunnel drops. If you rotate the client key too, OPNsense only stores its public key: generate the client config before saving.
+- **IPsec**: with no connection defined, the script reports `no connection configured`. The commented examples in `swanctl.conf` are ignored.
+- **Web GUI**: lighttpd uses `-ServerPreference` and no GUI field changes that, so the hybrid group is accepted but not enforced. Modern browsers negotiate it anyway.
+
 ### Windows
 
 ```powershell
