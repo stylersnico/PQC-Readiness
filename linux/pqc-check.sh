@@ -362,7 +362,7 @@ check_sshd() {
   info "$(ssh -V 2>&1)"
   if ! is_root; then info "sshd -T needs root, server config not checked"; return; fi
   local eff pq classical
-  eff=$("$sshd" -T 2>/dev/null | awk '$1=="kexalgorithms"{print $2}')
+  eff=$("$sshd" -T 2>/dev/null | awk 'tolower($1)=="kexalgorithms"{print $2}')
   [[ -n $eff ]] || { fail "sshd -T failed, cannot read the effective configuration"; return; }
   pq=$(tr ',' '\n' <<<"$eff" | grep -E "$PQ_SSH_RE" | paste -sd, -)
   classical=$(tr ',' '\n' <<<"$eff" | grep -vE "$PQ_SSH_RE" | paste -sd, -)
@@ -408,7 +408,7 @@ apply_sshd() {
   if ! "$sshd" -t 2>/dev/null; then
     restore_files "$RUN_DIR" "$conf"; fail "sshd -t rejected the change, restored $conf"; return
   fi
-  local got; got=$("$sshd" -T 2>/dev/null | awk '$1=="kexalgorithms"{print $2}')
+  local got; got=$("$sshd" -T 2>/dev/null | awk 'tolower($1)=="kexalgorithms"{print $2}')
   if [[ $got != "$want" ]]; then
     restore_files "$RUN_DIR" "$conf"
     fail "another KexAlgorithms line takes precedence, restored $conf: $(grep -rilE '^[[:space:]]*KexAlgorithms' /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null | paste -sd' ')"
@@ -423,7 +423,7 @@ check_ssh_client() {
   section "OpenSSH client"
   have ssh || { info "ssh client not installed"; return; }
   local eff first pq
-  eff=$(ssh -G pqc-check.invalid 2>/dev/null | awk '$1=="kexalgorithms"{print $2}')
+  eff=$(ssh -G pqc-check.invalid 2>/dev/null | awk 'tolower($1)=="kexalgorithms"{print $2}')
   first=${eff%%,*}
   pq=$(ssh_pq_list | head -n1)
   if [[ -z $pq ]]; then fail "this ssh client has no PQ key exchange ($(ssh -V 2>&1))"; return; fi
@@ -437,7 +437,7 @@ check_ssh_client() {
     want=$(printf '%s\n' "$(ssh_pq_list)" "${eff//,/$'\n'}" | awk 'NF && !seen[$0]++' | paste -sd, -)
     backup_file "$conf"
     printf '# Managed by pqc-check.sh: prefer hybrid post-quantum key exchange\nHost *\n    KexAlgorithms %s\n' "$want" >"$conf"
-    if [[ $(ssh -G pqc-check.invalid 2>/dev/null | awk '$1=="kexalgorithms"{print $2}') == "$want" ]]; then
+    if [[ $(ssh -G pqc-check.invalid 2>/dev/null | awk 'tolower($1)=="kexalgorithms"{print $2}') == "$want" ]]; then
       fix "ssh client: PQ key exchange preferred ($conf)"
     else restore_files "$RUN_DIR" "$conf"; fail "another KexAlgorithms (~/.ssh/config or ssh_config) takes precedence, restored"; fi
   else hint "client fix: KexAlgorithms $pq,... in ssh_config (--apply does it in /etc/ssh/ssh_config.d)"; fi
@@ -630,7 +630,7 @@ check_live() {
   [[ $tls -eq 0 ]] && info "no TLS listener found"
   section "Live SSH key exchange"
   local p="" sshd; sshd=$(command -v sshd || echo /usr/sbin/sshd)
-  is_root && p=$("$sshd" -T 2>/dev/null | awk '$1=="port"{p=$2} END{print p}')
+  is_root && p=$("$sshd" -T 2>/dev/null | awk 'tolower($1)=="port"{p=$2} END{print p}')
   p=${p:-22}
   if [[ -n $(ss -Hltn "sport = :$p" 2>/dev/null) ]]; then probe_ssh 127.0.0.1 "$p" "sshd 127.0.0.1:$p"
   else info "no SSH server listening on port $p"; fi

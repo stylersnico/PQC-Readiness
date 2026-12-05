@@ -337,11 +337,14 @@ check_sshd() {
   section "OpenSSH server"
   sshd=/usr/sbin/sshd
   # ports or appliances may run their own sshd
-  [ -x /usr/local/sbin/sshd ] && pgrep -qf /usr/local/sbin/sshd && { sshd=/usr/local/sbin/sshd; SSHD_CONF=/usr/local/etc/ssh/sshd_config; }
+  # (OPNsense has no base sshd at all; a setproctitle'd listener may not match pgrep -f)
+  if [ -x /usr/local/sbin/sshd ] && { [ ! -x /usr/sbin/sshd ] || pgrep -qf /usr/local/sbin/sshd; }; then
+    sshd=/usr/local/sbin/sshd; SSHD_CONF=/usr/local/etc/ssh/sshd_config; fi
+  SSHD_BIN=$sshd
   [ -x "$sshd" ] || { info "sshd not installed"; return; }
   info "$(ssh -V 2>&1)"
   is_root || { info "sshd -T needs root, server config not checked"; return; }
-  eff=$("$sshd" -T -f "$SSHD_CONF" 2>/dev/null | awk '$1=="kexalgorithms"{print $2}')
+  eff=$("$sshd" -T -f "$SSHD_CONF" 2>/dev/null | awk 'tolower($1)=="kexalgorithms"{print $2}')
   [ -n "$eff" ] || { fail "sshd -T failed, cannot read the effective configuration"; return; }
   pq=$(echo "$eff" | tr ',' '\n' | grep -E "$PQ_SSH_RE" | paste -sd, -)
   classical=$(echo "$eff" | tr ',' '\n' | grep -vE "$PQ_SSH_RE" | paste -sd, -)
@@ -378,7 +381,7 @@ apply_sshd() {
     sed '/^# BEGIN pqc-check/,/^# END pqc-check/d' "$SSHD_CONF"; } >"$TMPD/sshd_config"
   cat "$TMPD/sshd_config" >"$SSHD_CONF"
   if ! "$sshd" -t -f "$SSHD_CONF" 2>/dev/null; then restore_files "$RUN_DIR" "$SSHD_CONF"; fail "sshd -t rejected the change, restored"; return; fi
-  got=$("$sshd" -T -f "$SSHD_CONF" 2>/dev/null | awk '$1=="kexalgorithms"{print $2}')
+  got=$("$sshd" -T -f "$SSHD_CONF" 2>/dev/null | awk 'tolower($1)=="kexalgorithms"{print $2}')
   if [ "$got" != "$want" ]; then restore_files "$RUN_DIR" "$SSHD_CONF"; fail "effective KexAlgorithms differs from the block written, restored"; return; fi
   note_service sshd
   if reload_service sshd; then fix "sshd: KexAlgorithms $want ($SSHD_CONF, reloaded; open sessions are kept)"
@@ -388,7 +391,7 @@ apply_sshd() {
 check_ssh_client() {
   section "OpenSSH client"
   have ssh || { info "ssh client not installed"; return; }
-  eff=$(ssh -G pqc-check.invalid 2>/dev/null | awk '$1=="kexalgorithms"{print $2}')
+  eff=$(ssh -G pqc-check.invalid 2>/dev/null | awk 'tolower($1)=="kexalgorithms"{print $2}')
   first=${eff%%,*}
   pq=$(ssh_pq_list | head -n1)
   [ -n "$pq" ] || { fail "this ssh client has no PQ key exchange ($(ssh -V 2>&1))"; return; }
@@ -483,13 +486,15 @@ check_other_services() {
     if [ -n "$v" ] && ! matches "$v" "$PQ_TLS_RE"; then warn "OpenVPN: $(echo $v)"; hint "tls-groups X25519MLKEM768:X25519 (OpenVPN 2.7+, OpenSSL 3.5+)"; fi
     [ -n "$APPLIANCE" ] && [ -d /var/etc/openvpn ] && info "OpenVPN instances: $(ls /var/etc/openvpn 2>/dev/null | wc -l | tr -d ' ') config file(s) in /var/etc/openvpn"
   fi
-  if have swanctl; then any=1
+  # on OPNsense, IPsec and WireGuard are checked per connection/peer in check_opnsense
+  case $APPLIANCE in OPNsense*) skipvpn=1 ;; *) skipvpn=0 ;; esac
+  if [ "$skipvpn" -eq 0 ] && have swanctl; then any=1
     if grep -rqi mlkem /usr/local/etc/swanctl /usr/local/etc/strongswan* 2>/dev/null; then ok "strongSwan: ML-KEM proposals present"
     elif [ -n "$(find /usr/local/etc/swanctl -name '*.conf' -size +0 2>/dev/null | head -n1)" ]; then
       warn "strongSwan: no ML-KEM proposal"; hint "proposals = aes256gcm16-prfsha384-x25519-ke1_mlkem768 (strongSwan 6.0+)"
     else info "strongSwan installed, no connection configured"; fi
   fi
-  if have wg && is_root; then
+  if [ "$skipvpn" -eq 0 ] && have wg && is_root; then
     wg show all preshared-keys 2>/dev/null >"$TMPD/wg"
     if [ -s "$TMPD/wg" ]; then any=1
       nopsk=$(awk '$3=="(none)"' "$TMPD/wg" | wc -l | tr -d ' ')
@@ -635,7 +640,7 @@ check_live() {
   [ -n "$plain" ] && info "not TLS (or no answer): ${plain% }"
   [ "$tls" -eq 0 ] && info "no TLS listener found"
   section "Live SSH key exchange"
-  p=""; is_root && p=$(/usr/sbin/sshd -T -f "$SSHD_CONF" 2>/dev/null | awk '$1=="port"{p=$2} END{print p}')
+  p=""; is_root && p=$("${SSHD_BIN:-/usr/sbin/sshd}" -T -f "$SSHD_CONF" 2>/dev/null | awk 'tolower($1)=="port"{p=$2} END{print p}')
   p=${p:-22}
   if [ -n "$(sockstat -46lq -P tcp -p "$p" 2>/dev/null)" ]; then probe_ssh 127.0.0.1 "$p" "sshd 127.0.0.1:$p" </dev/null
   else info "no SSH server listening on port $p"; fi
