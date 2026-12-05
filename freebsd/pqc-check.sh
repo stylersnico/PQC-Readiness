@@ -571,9 +571,9 @@ check_opnsense() {
 
   # IPsec (swanctl generated from VPN > IPsec)
   sc="$R/usr/local/etc/swanctl/swanctl.conf"
-  if [ -s "$sc" ] && grep -q 'proposals' "$sc"; then
-    # IKE (proposals) and ESP (esp_proposals) key exchanges, wherever they sit on the line
-    grep -oE '(esp_)?proposals[[:space:]]*=[[:space:]]*[^[:space:]}]+' "$sc" >"$TMPD/props"
+  # IKE (proposals) and ESP (esp_proposals) key exchanges, wherever they sit on the line; comments ignored
+  [ -s "$sc" ] && sed 's/#.*//' "$sc" | grep -oE '(esp_)?proposals[[:space:]]*=[[:space:]]*[^[:space:]}]+' >"$TMPD/props"
+  if [ -s "$TMPD/props" ]; then
     n=$(grep -c . "$TMPD/props"); pqn=$(grep -c mlkem "$TMPD/props")
     if [ "$pqn" -eq "$n" ]; then ok "IPsec: $n IKE/ESP proposal(s), all with ML-KEM"
     else warn "IPsec: $((n-pqn)) of $n IKE/ESP proposal(s) without ML-KEM: $(grep -v mlkem "$TMPD/props" | sed 's/[[:space:]]//g' | paste -sd' ' -)"
