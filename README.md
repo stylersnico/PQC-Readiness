@@ -134,7 +134,7 @@ The audit ran on 12 machines. Most Debian 13 hosts were already hybrid by defaul
 | Host | Before | After |
 |---|---|---|
 | Web host (nginx) | `X25519MLKEM768:X25519:prime256v1`: hybrid accepted, an X25519-first client got X25519 | `X25519MLKEM768/X25519:prime256v1`: hybrid enforced, every vhost checked through the reverse proxy |
-| Hyper-V host and backup server (Windows Server 2025) | Schannel `curve25519, NistP256, NistP384`: RDP, WinRM, Admin Center and Veeam APIs classical only | `x25519_mlkem768` first: all of them negotiate `X25519MLKEM768`, classical clients still connect |
+| Hyper-V host and backup server (Windows Server 2025) | Schannel `curve25519, NistP256, NistP384`: RDP, WinRM, Admin Center and Veeam APIs classical only | `x25519_mlkem768` first: all of them negotiate `X25519MLKEM768`, classical clients still connect. TLS 1.0/1.1 disabled with `-DisableLegacyTls`, then a reboot in a night window: every port now refuses them |
 | Reverse proxy (FreeBSD) | already tiered since the [Custom-Naxsi-Crowdsec-Configs](https://github.com/stylersnico/Custom-Naxsi-Crowdsec-Configs) update | unchanged; its Let's Encrypt chain (YE1 → Root YE → ISRG Root X2) is all P-384, so the Chrome P-256 CA deadline doesn't apply |
 
 Things the audit found that no script can fix:
