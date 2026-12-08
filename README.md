@@ -68,6 +68,7 @@ The live probe tests exactly this case. It offers `*X25519:*X25519MLKEM768`, i.e
 
 ```bash
 sudo ./linux/pqc-check.sh                      # read-only audit, exit 0/1/2 = ok/warn/fail
+sudo ./linux/pqc-check.sh --json report.json --exit-zero   # + JSON report, always exit 0
 sudo ./linux/pqc-check.sh --apply              # fix sshd, ssh client, nginx (backup + syntax check + reload)
 sudo ./linux/pqc-check.sh --rollback           # undo the last --apply (or: --rollback 20261204-202338)
 sudo ./linux/pqc-check.sh --apply --policy strict
@@ -119,11 +120,55 @@ powershell -ExecutionPolicy Bypass -File .\windows\pqc-check.ps1                
 powershell -ExecutionPolicy Bypass -File .\windows\pqc-check.ps1 -Apply                   # x25519_mlkem768 first
 powershell -ExecutionPolicy Bypass -File .\windows\pqc-check.ps1 -Apply -DisableLegacyTls # + TLS 1.0/1.1 off
 powershell -ExecutionPolicy Bypass -File .\windows\pqc-check.ps1 -Rollback
+powershell -ExecutionPolicy Bypass -File .\windows\pqc-check.ps1 -Json C:\Temp\pqc.json -ExitZero
 ```
 
 Measured on Windows Server 2025 (build 26100.33822): **the Schannel group order applies to new handshakes immediately**, no restart. RDP, WinRM, Windows Admin Center and the Veeam APIs all switched at once. The TLS 1.0/1.1 protocol switches are only read at boot. The script never restarts anything, and it prints the `pqc-check.sh --probe` line to re-measure the host from Linux.
 
-With Ansible, the scripts run as they are (`ansible -m script -a "linux/pqc-check.sh --apply"`, and the same with `pqc-check.ps1` over WinRM).
+### Exit codes and JSON
+
+| Exit code | Meaning |
+|---|---|
+| 0 | everything OK (always 0 with `--exit-zero` / `-ExitZero`, unless 3) |
+| 1 | at least one warning |
+| 2 | at least one failure |
+| 3 | usage or runtime error (bad option, not root for `--apply`, ...) |
+
+`--json FILE` (Windows: `-Json FILE`) also writes the results as JSON, so they can be collected by Ansible or a CI job without parsing the text output:
+
+```json
+{
+  "tool": "pqc-check", "version": "1.1.0", "os": "linux", "host": "web1.example.net",
+  "date": "2026-12-08T15:00:00Z", "policy": "hybrid", "mode": "audit", "exit_code": 2,
+  "summary": {"ok": 5, "warnings": 1, "failures": 1, "fixes": 0},
+  "checks": [
+    {"status": "FAIL", "section": "OpenSSL", "message": "OpenSSL 3.0.13 ...: ML-KEM (FIPS 203) needs OpenSSL >= 3.5 ...",
+     "hint": "upgrade the distribution (e.g. Debian 13, Ubuntu 26.04, RHEL 9.8/10)"}
+  ]
+}
+```
+
+`status` is one of `OK`, `WARN`, `FAIL`, `FIX`, `INFO`; `hint` is present when the script suggests a fix. `exit_code` is the real result even with `--exit-zero`. The file is written at the end of the run (not on exit 3).
+
+### Ansible
+
+[`ansible/pqc-audit.yml`](ansible/pqc-audit.yml) audits a whole inventory, read-only: Linux, FreeBSD/OPNsense and Windows (WinRM) hosts each get the script for their OS, run with `--json --exit-zero`. Findings never fail a task; only a script error or an unreachable host does. The JSON reports are fetched to `./pqc-reports/<host>.json`, then one task lists every host's counts and another every WARN/FAIL with its hint.
+
+```bash
+ansible-playbook -i inventory ansible/pqc-audit.yml
+ansible-playbook -i inventory ansible/pqc-audit.yml -l webservers -e pqc_args="--policy cnsa"
+ansible-playbook -i inventory ansible/pqc-audit.yml -e pqc_fail_on=fail    # CI gate: fail the run on any FAIL
+```
+
+Variables: `pqc_hosts` (default `all`), `pqc_args` (extra script arguments; `--apply` is refused), `pqc_report_dir`, `pqc_fail_on` (`none`, `warn` or `fail`). With `pqc_fail_on=none` (default) a scheduled run stays green and the reports carry the findings.
+
+To change hosts, run the scripts directly (`ansible -m script -a "linux/pqc-check.sh --apply"`, and `pqc-check.ps1 -Apply` over WinRM) host by host, after reading the audit.
+
+Windows has no TLS client that can offer a chosen ML-KEM group, so live handshakes against Windows hosts (and appliances) are measured from a Linux host that has OpenSSL 3.5+, for example the Ansible controller:
+
+```bash
+./linux/pqc-check.sh --no-local --probe win1.example.net:3389,win1.example.net:5986 --json probe.json
+```
 
 ## Safety
 

@@ -1,0 +1,122 @@
+---
+# Read-only PQC audit of a fleet (Linux, FreeBSD/OPNsense, Windows over WinRM).
+#
+#   ansible-playbook ansible/pqc-audit.yml -i inventory
+#   ansible-playbook ansible/pqc-audit.yml -i inventory -l webservers -e pqc_fail_on=fail
+#
+# Each host runs the script for its OS with --json and --exit-zero: findings never
+# fail the task, only a script error (exit 3) or an unreachable host does. The JSON
+# reports are fetched to pqc_report_dir/<host>.json and summed up at the end.
+#
+# Variables:
+#   pqc_hosts       host pattern (default: all)
+#   pqc_args        extra arguments, e.g. "--policy cnsa" or "--skip-ports 22,8443"
+#                   (Windows: "-Policy cnsa"); never pass --apply here
+#   pqc_report_dir  where the JSON reports land on the controller (default: ./pqc-reports)
+#   pqc_fail_on     none (default) | warn | fail: make the summary task fail when a host
+#                   has at least one finding of that level (for CI gates)
+
+- name: PQC readiness audit
+  hosts: "{{ pqc_hosts | default('all') }}"
+  gather_facts: true
+  become: "{{ ansible_connection | default('ssh') not in ['winrm', 'psrp'] }}"
+  vars:
+    pqc_repo: "{{ playbook_dir }}/.."
+    pqc_report_dir: "{{ lookup('env', 'PWD') }}/pqc-reports"
+    pqc_args: ""
+    pqc_is_windows: "{{ ansible_os_family | default('') == 'Windows' }}"
+    # forward slashes on Windows too: the script module drops backslashes from its arguments
+    pqc_remote_json: "{{ 'C:/Windows/Temp/pqc-check.json' if pqc_is_windows else '/tmp/pqc-check.json' }}"
+  tasks:
+    - name: Refuse --apply
+      ansible.builtin.assert:
+        that: "'apply' not in (pqc_args | lower) and 'rollback' not in (pqc_args | lower)"
+        fail_msg: this playbook is audit-only; run the script by hand to apply or roll back
+      run_once: true
+      delegate_to: localhost
+      become: false
+
+    - name: Run the audit (Linux)
+      ansible.builtin.script:
+        cmd: "{{ pqc_repo }}/linux/pqc-check.sh --json {{ pqc_remote_json }} --exit-zero --no-color {{ pqc_args }}"
+        executable: bash
+      register: pqc
+      changed_when: false
+      failed_when: pqc.rc != 0
+      when: ansible_system | default('') == 'Linux'
+
+    - name: Run the audit (FreeBSD, OPNsense)
+      ansible.builtin.script:
+        cmd: "{{ pqc_repo }}/freebsd/pqc-check.sh --json {{ pqc_remote_json }} --exit-zero --no-color {{ pqc_args }}"
+        executable: sh
+      register: pqc
+      changed_when: false
+      failed_when: pqc.rc != 0
+      when: ansible_system | default('') == 'FreeBSD'
+
+    - name: Run the audit (Windows)
+      ansible.builtin.script:
+        cmd: "{{ pqc_repo }}/windows/pqc-check.ps1 -Json {{ pqc_remote_json }} -ExitZero {{ pqc_args }}"
+      register: pqc
+      changed_when: false
+      failed_when: pqc.rc != 0
+      when: pqc_is_windows
+
+    - name: Fetch the JSON report
+      ansible.builtin.fetch:
+        src: "{{ pqc_remote_json }}"
+        dest: "{{ pqc_report_dir }}/{{ inventory_hostname }}.json"
+        flat: true
+      changed_when: false
+
+    - name: Load the report
+      ansible.builtin.set_fact:
+        pqc_report: "{{ lookup('ansible.builtin.file', pqc_report_dir ~ '/' ~ inventory_hostname ~ '.json') | from_json }}"
+
+    - name: Remove the remote report (Linux, FreeBSD)
+      ansible.builtin.file:
+        path: "{{ pqc_remote_json }}"
+        state: absent
+      changed_when: false
+      when: not pqc_is_windows
+
+    - name: Remove the remote report (Windows)
+      ansible.builtin.raw: "Remove-Item -LiteralPath '{{ pqc_remote_json }}' -Force -ErrorAction SilentlyContinue"
+      changed_when: false
+      when: pqc_is_windows
+
+- name: PQC summary
+  hosts: "{{ pqc_hosts | default('all') }}"   # same hosts as above, so -l/--limit keeps it; runs once
+  gather_facts: false
+  become: false
+  vars:
+    pqc_fail_on: none
+    pqc_reports: "{{ hostvars | dict2items | selectattr('value.pqc_report', 'defined') | map(attribute='value.pqc_report') | list }}"
+  tasks:
+    - name: Per-host summary
+      run_once: true
+      ansible.builtin.debug:
+        msg: >-
+          {% set out = [] %}{% for r in pqc_reports | sort(attribute='host') %}{% set _ = out.append(
+          r.host ~ ' (' ~ r.os ~ '): ' ~ r.summary.ok ~ ' OK, ' ~ r.summary.warnings ~ ' WARN, ' ~ r.summary.failures ~ ' FAIL'
+          ) %}{% endfor %}{{ out }}
+
+    - name: Findings (WARN and FAIL)
+      run_once: true
+      ansible.builtin.debug:
+        msg: >-
+          {% set out = [] %}{% for r in pqc_reports | sort(attribute='host') %}{% for c in r.checks
+          if c.status in ['WARN', 'FAIL'] %}{% set _ = out.append(r.host ~ ' [' ~ c.status ~ '] ' ~ c.message
+          ~ ((' -> ' ~ c.hint) if c.hint is defined else '')) %}{% endfor %}{% endfor %}{{ out }}
+
+    - name: Gate
+      run_once: true
+      vars:
+        n_fail: "{{ pqc_reports | map(attribute='summary.failures') | sum }}"
+        n_warn: "{{ pqc_reports | map(attribute='summary.warnings') | sum }}"
+      ansible.builtin.assert:
+        that: >-
+          pqc_fail_on == 'none' or (pqc_fail_on == 'fail' and n_fail | int == 0)
+          or (pqc_fail_on == 'warn' and (n_fail | int) + (n_warn | int) == 0)
+        fail_msg: "{{ n_fail }} failure(s), {{ n_warn }} warning(s): see the JSON reports"
+        success_msg: "{{ pqc_reports | length }} host(s), {{ n_fail }} failure(s), {{ n_warn }} warning(s)"

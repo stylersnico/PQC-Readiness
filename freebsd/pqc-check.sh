@@ -18,10 +18,13 @@
 # Usage: pqc-check.sh [--apply | --rollback [RUN_ID]] [--policy hybrid|strict|cnsa]
 #                     [--probe HOST:PORT[=SNI][,...]] [--probe-ssh HOST[:PORT][,...]]
 #                     [--no-local] [--skip-ports P1,P2] [--quiet] [--no-color]
+#                     [--json FILE] [--exit-zero]
 #
 # Exit code: 0 = all OK, 1 = warnings, 2 = failures, 3 = usage/runtime error.
+# --json FILE writes the results as JSON (see README); --exit-zero returns 0
+# whatever the findings (3 still means a usage/runtime error).
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 ACTION=audit
 POLICY=hybrid
 ROLLBACK_ID=""
@@ -49,6 +52,7 @@ want!=""{v=$0; gsub(/^ *(keyid:)?|[ \t]+$/,"",v); if(want=="s") k[n]=v; else a[n
 END{for(i=0;i<=n;i++) printf "%d|%s|%s|%s|%s\n",i,c[i],k[i],a[i],s[i]}'
 
 N_OK=0; N_WARN=0; N_FAIL=0; N_FIX=0
+JSON_FILE=""; EXIT_ZERO=0; JREC=""; CUR_SECTION=""
 RUN_DIR=""
 APPLIANCE=""
 TMPD=$(mktemp -d -t pqc-check) || exit 3
@@ -59,14 +63,38 @@ trap 'rm -rf "$TMPD"' EXIT INT TERM
 if [ -t 1 ]; then E=$(printf '\033'); C_OK="${E}[32m"; C_WARN="${E}[33m"; C_FAIL="${E}[31m"; C_FIX="${E}[36m"; C_DIM="${E}[2m"; C_B="${E}[1m"; C_0="${E}[0m"
 else C_OK=""; C_WARN=""; C_FAIL=""; C_FIX=""; C_DIM=""; C_B=""; C_0=""; fi
 
-section() { [ "$QUIET" -eq 1 ] || printf '\n%s== %s ==%s\n' "$C_B" "$*" "$C_0"; }
-ok()   { N_OK=$((N_OK+1));     [ "$QUIET" -eq 1 ] || printf '  %s[ OK ]%s %s\n' "$C_OK" "$C_0" "$*"; }
-info() {                        [ "$QUIET" -eq 1 ] || printf '  %s[INFO]%s %s\n' "$C_DIM" "$C_0" "$*"; }
-warn() { N_WARN=$((N_WARN+1)); printf '  %s[WARN]%s %s\n' "$C_WARN" "$C_0" "$*"; }
-fail() { N_FAIL=$((N_FAIL+1)); printf '  %s[FAIL]%s %s\n' "$C_FAIL" "$C_0" "$*"; }
-fix()  { N_FIX=$((N_FIX+1));   printf '  %s[FIX ]%s %s\n' "$C_FIX" "$C_0" "$*"; }
-hint() {                        [ "$QUIET" -eq 1 ] || printf '         %s-> %s%s\n' "$C_DIM" "$*" "$C_0"; }
+section() { CUR_SECTION="$*"; [ "$QUIET" -eq 1 ] || printf '\n%s== %s ==%s\n' "$C_B" "$*" "$C_0"; }
+ok()   { rec OK "$*"; N_OK=$((N_OK+1));     [ "$QUIET" -eq 1 ] || printf '  %s[ OK ]%s %s\n' "$C_OK" "$C_0" "$*"; }
+info() { rec INFO "$*";                        [ "$QUIET" -eq 1 ] || printf '  %s[INFO]%s %s\n' "$C_DIM" "$C_0" "$*"; }
+warn() { rec WARN "$*"; N_WARN=$((N_WARN+1)); printf '  %s[WARN]%s %s\n' "$C_WARN" "$C_0" "$*"; }
+fail() { rec FAIL "$*"; N_FAIL=$((N_FAIL+1)); printf '  %s[FAIL]%s %s\n' "$C_FAIL" "$C_0" "$*"; }
+fix()  { rec FIX "$*"; N_FIX=$((N_FIX+1));   printf '  %s[FIX ]%s %s\n' "$C_FIX" "$C_0" "$*"; }
+hint() { rec HINT "$*";                        [ "$QUIET" -eq 1 ] || printf '         %s-> %s%s\n' "$C_DIM" "$*" "$C_0"; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 3; }
+# JSON: one record per line (status, section, message), separated by \037
+rec() { [ -n "$JREC" ] || return 0; printf '%s\037%s\037%s\n' "$1" "$CUR_SECTION" "$(printf '%s' "$2" | tr '\n\t' '  ')" >>"$JREC"; }
+write_json() {
+  [ -n "$JSON_FILE" ] || return 0
+  _h=$(hostname -f 2>/dev/null || hostname)
+  awk -v FS="$(printf '\037')" -v host="$_h" -v date="$(date -u +%Y-%m-%dT%H:%M:%SZ)" -v os="freebsd" \
+      -v ver="$VERSION" -v pol="$POLICY" -v mode="$ACTION" -v rc="$1" \
+      -v nok="$N_OK" -v nw="$N_WARN" -v nf="$N_FAIL" -v nx="$N_FIX" '
+    function esc(v) { gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v); gsub(/[[:cntrl:]]/, " ", v); return "\"" v "\"" }
+    $1 == "HINT" { if (n) h[n] = (h[n] == "" ? $3 : h[n] "; " $3); next }
+    { n++; st[n] = $1; se[n] = $2; ms[n] = $3 }
+    END {
+      printf "{\n  \"tool\": \"pqc-check\",\n  \"version\": %s,\n  \"os\": %s,\n  \"host\": %s,\n  \"date\": %s,\n", esc(ver), esc(os), esc(host), esc(date)
+      printf "  \"policy\": %s,\n  \"mode\": %s,\n  \"exit_code\": %d,\n", esc(pol), esc(mode), rc
+      printf "  \"summary\": {\"ok\": %d, \"warnings\": %d, \"failures\": %d, \"fixes\": %d},\n  \"checks\": [", nok, nw, nf, nx
+      for (i = 1; i <= n; i++) {
+        printf "%s\n    {\"status\": %s, \"section\": %s, \"message\": %s", (i > 1 ? "," : ""), esc(st[i]), esc(se[i]), esc(ms[i])
+        if (h[i] != "") printf ", \"hint\": %s", esc(h[i])
+        printf "}"
+      }
+      printf "%s]\n}\n", (n ? "\n  " : "")
+    }' "$JREC" >"$JSON_FILE.tmp.$$" && mv "$JSON_FILE.tmp.$$" "$JSON_FILE" || { rm -f "$JSON_FILE.tmp.$$"; printf 'error: cannot write %s\n' "$JSON_FILE" >&2; }
+}
+
 usage() { sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0; }
 
 # Loopback-only listeners never put traffic on the wire: report, don't count.
@@ -698,6 +726,8 @@ while [ $# -gt 0 ]; do
     --skip-ports) SKIP_PORTS=${2:-}; shift ;;
     --timeout) TIMEOUT=${2:-4}; shift ;;
     --quiet|-q) QUIET=1 ;;
+    --json) JSON_FILE=${2:-}; shift; [ -n "$JSON_FILE" ] || die "--json FILE" ;;
+    --exit-zero) EXIT_ZERO=1 ;;
     --no-color) C_OK=""; C_WARN=""; C_FAIL=""; C_FIX=""; C_DIM=""; C_B=""; C_0="" ;;
     -h|--help) usage ;;
     -V|--version) echo "$VERSION"; exit 0 ;;
@@ -708,6 +738,7 @@ done
 
 detect_appliance
 [ "$ACTION" = rollback ] && do_rollback
+[ -n "$JSON_FILE" ] && { JREC="$TMPD/json-records"; : >"$JREC"; }
 if [ "$ACTION" = apply ]; then
   is_root || die "--apply needs root"
   [ -n "$APPLIANCE" ] && die "$APPLIANCE detected: --apply is disabled, configs are generated from the GUI (audit runs without --apply)"
@@ -731,6 +762,7 @@ check_remote
 printf '\n%sSummary:%s %d OK, %d warning(s), %d failure(s)' "$C_B" "$C_0" "$N_OK" "$N_WARN" "$N_FAIL"
 [ "$N_FIX" -gt 0 ] && printf ', %d fix(es) applied - undo with: pqc-check.sh --rollback %s' "$N_FIX" "$(basename "$RUN_DIR")"
 printf '\n'
-[ "$N_FAIL" -gt 0 ] && exit 2
-[ "$N_WARN" -gt 0 ] && exit 1
-exit 0
+RC=0; [ "$N_WARN" -gt 0 ] && RC=1; [ "$N_FAIL" -gt 0 ] && RC=2
+write_json "$RC"
+[ "$EXIT_ZERO" -eq 1 ] && exit 0
+exit "$RC"

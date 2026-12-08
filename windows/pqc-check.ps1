@@ -26,14 +26,21 @@
     or appliances talking to this host may break.
 .PARAMETER Rollback
     Restore the state saved by the last -Apply (or the run given with -RunId).
+.PARAMETER Json
+    Also write the results as JSON to this file (UTF-8): host, date, policy, mode,
+    exit_code, summary and one entry per check (status, section, message, hint).
+.PARAMETER ExitZero
+    Exit 0 whatever the findings (3 still means an error). For CI/Ansible audits.
 .PARAMETER Policy
     hybrid (default) or cnsa (also report P-256/X25519-only fallbacks and RSA < 3072).
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\pqc-check.ps1
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\pqc-check.ps1 -Apply -DisableLegacyTls
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\pqc-check.ps1 -Json C:\Windows\Temp\pqc.json -ExitZero
 .NOTES
-    Exit code: 0 = all OK, 1 = warnings, 2 = failures, 3 = error. PowerShell 5.1+.
+    Exit code: 0 = all OK, 1 = warnings, 2 = failures, 3 = error (-ExitZero: 0 unless error). PowerShell 5.1+.
 #>
 [CmdletBinding()]
 param(
@@ -42,27 +49,34 @@ param(
     [switch]$Rollback,
     [string]$RunId,
     [ValidateSet('hybrid', 'cnsa')][string]$Policy = 'hybrid',
-    [switch]$Quiet
+    [switch]$Quiet,
+    [string]$Json,
+    [switch]$ExitZero
 )
 
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
-$Version = '1.0.0'
+$Version = '1.1.0'
 $StateRoot = Join-Path $env:ProgramData 'pqc-check'
 $PqCurve = 'x25519_mlkem768'
 $P256Deadline = '2027-03-15'
 $SchannelProtocols = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols'
 $script:N = @{ OK = 0; WARN = 0; FAIL = 0; FIX = 0 }
 $script:RunDir = $null
+$script:Rec = New-Object System.Collections.Generic.List[object]
+$script:Sec = ''
 
 # ---------------------------------------------------------------- output ---
-function Section($t) { if (-not $Quiet) { Write-Host ''; Write-Host "== $t ==" -ForegroundColor White } }
-function Ok($t)   { $script:N.OK++;   if (-not $Quiet) { Write-Host "  [ OK ] $t" -ForegroundColor Green } }
-function Info($t) {                   if (-not $Quiet) { Write-Host "  [INFO] $t" } }
-function Warn($t) { $script:N.WARN++; Write-Host "  [WARN] $t" -ForegroundColor Yellow }
-function Fail($t) { $script:N.FAIL++; Write-Host "  [FAIL] $t" -ForegroundColor Red }
-function Fix($t)  { $script:N.FIX++;  Write-Host "  [FIX ] $t" -ForegroundColor Cyan }
-function Hint($t) { if (-not $Quiet) { Write-Host "         -> $t" -ForegroundColor DarkGray } }
+function Rec($s, $t) { $script:Rec.Add([ordered]@{ status = $s; section = $script:Sec; message = "$t" }) }
+function Section($t) { $script:Sec = "$t"; if (-not $Quiet) { Write-Host ''; Write-Host "== $t ==" -ForegroundColor White } }
+function Ok($t)   { Rec 'OK' $t; $script:N.OK++;   if (-not $Quiet) { Write-Host "  [ OK ] $t" -ForegroundColor Green } }
+function Info($t) { Rec 'INFO' $t; if (-not $Quiet) { Write-Host "  [INFO] $t" } }
+function Warn($t) { Rec 'WARN' $t; $script:N.WARN++; Write-Host "  [WARN] $t" -ForegroundColor Yellow }
+function Fail($t) { Rec 'FAIL' $t; $script:N.FAIL++; Write-Host "  [FAIL] $t" -ForegroundColor Red }
+function Fix($t)  { Rec 'FIX' $t; $script:N.FIX++;  Write-Host "  [FIX ] $t" -ForegroundColor Cyan }
+function Hint($t) {
+    if ($script:Rec.Count -gt 0) { $l = $script:Rec[$script:Rec.Count - 1]; $l['hint'] = $(if ($l.Contains('hint')) { "$($l['hint']); $t" } else { "$t" }) }
+    if (-not $Quiet) { Write-Host "         -> $t" -ForegroundColor DarkGray } }
 
 function Test-Admin {
     $p = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -322,6 +336,22 @@ Write-Host ''
 $sum = "Summary: $($script:N.OK) OK, $($script:N.WARN) warning(s), $($script:N.FAIL) failure(s)"
 if ($script:N.FIX -gt 0) { $sum += ", $($script:N.FIX) fix(es) applied - undo with: pqc-check.ps1 -Rollback -RunId $(Split-Path $script:RunDir -Leaf)" }
 Write-Host $sum
-if ($script:N.FAIL -gt 0) { exit 2 }
-if ($script:N.WARN -gt 0) { exit 1 }
-exit 0
+$rc = 0
+if ($script:N.WARN -gt 0) { $rc = 1 }
+if ($script:N.FAIL -gt 0) { $rc = 2 }
+if ($Json) {
+    try {
+        $host_ = try { [Net.Dns]::GetHostEntry('').HostName } catch { $env:COMPUTERNAME }
+        $doc = [ordered]@{
+            tool = 'pqc-check'; version = $Version; os = 'windows'; host = $host_
+            date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            policy = $Policy; mode = $(if ($Apply) { 'apply' } else { 'audit' }); exit_code = $rc
+            summary = [ordered]@{ ok = $script:N.OK; warnings = $script:N.WARN; failures = $script:N.FAIL; fixes = $script:N.FIX }
+            checks = $script:Rec.ToArray()
+        }
+        $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Json)
+        [IO.File]::WriteAllText($path, ($doc | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
+    } catch { Write-Host "error: cannot write $Json : $($_.Exception.Message)" -ForegroundColor Red }
+}
+if ($ExitZero) { exit 0 }
+exit $rc
