@@ -9,6 +9,7 @@ One script per OS, in the OS's own language, that checks whether a machine's **k
 | Linux (Debian, Ubuntu, RHEL family, Raspbian) | [`linux/pqc-check.sh`](linux/pqc-check.sh) | bash | sshd, ssh client, nginx |
 | FreeBSD, and OPNsense (audit only, with OPNsense-specific checks) | [`freebsd/pqc-check.sh`](freebsd/pqc-check.sh) | POSIX sh | sshd, nginx |
 | Windows (Server 2025 / 11 24H2+) | [`windows/pqc-check.ps1`](windows/pqc-check.ps1) | PowerShell 5.1+ | Schannel group order, TLS 1.0/1.1 (opt-in) |
+| Firewall config exports, offline: OPNsense `config.xml`, WatchGuard Fireware XML | [`config-audit/`](config-audit/) (`.sh` and `.ps1`) | bash + python3, PowerShell 5.1+ | none (audit only, no access to the device needed) |
 
 The audit is read-only. It doesn't stop at the config files: **every listening TCP port gets real TLS handshakes**. Containers, Java apps, Node, MariaDB, Wazuh and anything else with its own TLS stack get measured too, not guessed.
 
