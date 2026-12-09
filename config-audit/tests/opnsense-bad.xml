@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<opnsense>
+  <system><ssh><enabled>enabled</enabled><kex>curve25519-sha256,diffie-hellman-group14-sha256</kex></ssh><webgui><ssl-ciphers/></webgui></system>
+  <ipsec><phase1><ikeid>1</ikeid></phase1></ipsec>
+  <OPNsense>
+    <Swanctl><Connections><Connection uuid="c1"><enabled>1</enabled><proposals>aes256-sha256-ecp384</proposals></Connection>
+      <Connection uuid="c2"><enabled>1</enabled><proposals>aes256gcm16-prfsha384-x25519-ke1_mlkem768</proposals></Connection></Connections>
+      <children><child><enabled>1</enabled><connection>c1</connection><esp_proposals>aes256gcm16-ecp384</esp_proposals></child>
+      <child><enabled>1</enabled><connection>c2</connection><esp_proposals>aes256gcm16-x25519-ke1_mlkem768</esp_proposals></child></children></Swanctl>
+    <wireguard><general><enabled>1</enabled></general>
+      <server><servers><server uuid="s1"><enabled>1</enabled><peers>p1,p2,p3</peers></server></servers></server>
+      <client><clients><client uuid="p1"><enabled>1</enabled><psk>AAAA</psk></client><client uuid="p2"><enabled>1</enabled><psk/></client><client uuid="p3"><enabled>0</enabled><psk/></client></clients></client></wireguard>
+  </OPNsense>
+</opnsense>

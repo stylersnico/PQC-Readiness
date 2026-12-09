@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<profile><for-version>0.0.0</for-version>
+  <system-parameters><pptp><pptp-enabled>1</pptp-enabled></pptp></system-parameters>
+  <ike-action-list><ike-action><name>a1</name><ike-transform><member><dh-group>2</dh-group><encryp-algm>5</encryp-algm><auth-algm>1</auth-algm></member></ike-transform></ike-action></ike-action-list>
+  <ike-policy-list><ike-policy><name>g1</name><enabled>1</enabled><ike-action>a1</ike-action></ike-policy></ike-policy-list>
+  <ipsec-proposal-list><ipsec-proposal><name>p-3des</name><esp-transform><member><encryp-algm>3</encryp-algm><auth-algm>2</auth-algm></member></esp-transform></ipsec-proposal></ipsec-proposal-list>
+  <ipsec-action-list><ipsec-action><name>t1</name><enabled>1</enabled><pfs>0</pfs><ipsec-proposal><member>p-3des</member></ipsec-proposal></ipsec-action></ipsec-action-list>
+  <tls-profile-list><tls-profile><sslfilter><client><type>TLS_V10</type></client></sslfilter></tls-profile></tls-profile-list>
+</profile>

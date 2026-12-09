@@ -125,6 +125,10 @@ powershell -ExecutionPolicy Bypass -File .\windows\pqc-check.ps1 -Json C:\Temp\p
 
 Measured on Windows Server 2025 (build 26100.33822): **the Schannel group order applies to new handshakes immediately**, no restart. RDP, WinRM, Windows Admin Center and the Veeam APIs all switched at once. The TLS 1.0/1.1 protocol switches are only read at boot. The script never restarts anything, and it prints the `pqc-check.sh --probe` line to re-measure the host from Linux.
 
+### Offline: config exports (OPNsense, WatchGuard)
+
+[`config-audit/`](config-audit/) audits exported configuration files (OPNsense `config.xml`, WatchGuard Fireware XML) without network access or credentials. It judges only active objects and prints no names or addresses, so the report can be shared. See [config-audit/README.md](config-audit/README.md).
+
 ### Exit codes and JSON
 
 | Exit code | Meaning |

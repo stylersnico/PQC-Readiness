@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<profile><for-version>0.0.0</for-version>
+  <ike-action-list><ike-action><name>a1</name><ike-transform><member><dh-group>36</dh-group><encryp-algm>7</encryp-algm><auth-algm>5</auth-algm></member></ike-transform></ike-action></ike-action-list>
+  <ike-policy-list><ike-policy><name>g1</name><enabled>1</enabled><version>2</version><ike-action>a1</ike-action></ike-policy></ike-policy-list>
+  <ipsec-proposal-list><ipsec-proposal><name>p-gcm</name><esp-transform><member><encryp-algm>20</encryp-algm><auth-algm>0</auth-algm></member></esp-transform></ipsec-proposal></ipsec-proposal-list>
+  <ipsec-action-list><ipsec-action><name>t1</name><enabled>1</enabled><pfs>1</pfs><dh-group>36</dh-group><ipsec-proposal><member>p-gcm</member></ipsec-proposal></ipsec-action></ipsec-action-list>
+</profile>
