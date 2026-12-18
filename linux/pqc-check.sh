@@ -320,11 +320,23 @@ probe_ssh() {
   fi
 }
 
+# cve_backported CVE: true when the distribution's OpenSSL package changelog names the fix
+# (Debian/Ubuntu and RHEL patch without changing the upstream version number)
+cve_backported() {
+  local f
+  for f in /usr/share/doc/libssl3t64/changelog.Debian.gz /usr/share/doc/libssl3/changelog.Debian.gz /usr/share/doc/openssl/changelog.Debian.gz; do
+    [[ -f $f ]] && zgrep -q -- "$1" "$f" 2>/dev/null && return 0
+  done
+  have rpm && rpm -q --changelog openssl-libs 2>/dev/null | grep -q -- "$1" && return 0
+  return 1
+}
+
 # listening TCP sockets -> "addr port" lines (wildcards mapped to loopback)
 listening_ports() {
   ss -Hltn 2>/dev/null | awk '{print $4}' | while read -r a; do
     local port=${a##*:} addr=${a%:*}
     addr=${addr#[}; addr=${addr%]}; addr=${addr%%%*}
+    addr=${addr#::ffff:}            # IPv4-mapped (Java/Node dual-stack sockets): probe the IPv4 address
     local scope=exposed
     case $addr in '*'|0.0.0.0|::) addr=127.0.0.1 ;; 127.*|::1) scope=loopback ;; esac
     echo "$addr $port $scope"
@@ -357,8 +369,12 @@ check_openssl() {
     fail "$v: no ML-KEM TLS group available (provider disabled?)"
   fi
   if ! ver_ge "$OPENSSL_VER" 3.5.6 || { ver_ge "$OPENSSL_VER" 3.6.0 && ! ver_ge "$OPENSSL_VER" 3.6.2; }; then
-    warn "OpenSSL $OPENSSL_VER: CVE-2026-2673, a group list that uses DEFAULT loses its hybrid tier"
-    hint "upgrade to 3.5.6+ / 3.6.2+, or list the groups explicitly (the live probes show the effect)"
+    if cve_backported CVE-2026-2673; then
+      ok "OpenSSL $OPENSSL_VER: CVE-2026-2673 fixed by the distribution (backported patch in the package changelog)"
+    else
+      warn "OpenSSL $OPENSSL_VER: CVE-2026-2673, a group list that uses DEFAULT loses its hybrid tier"
+      hint "upgrade to 3.5.6+ / 3.6.2+, or list the groups explicitly (the live probes show the effect)"
+    fi
   fi
   # system-wide overrides that would drop the hybrid group for every app
   local dir cnf lines
